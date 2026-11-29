@@ -3,13 +3,75 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Voxel Tactical</title>
-    <meta name="description" content="Браузерный воксельный тактический шутер 5×5: одна комната, режим «Бомба», боты на пустых местах." />
+    <title>Voxel Tactical — браузерный тактический шутер 5×5 онлайн</title>
+    <meta name="description" content="Бесплатный браузерный тактический шутер 5×5 в воксельном стиле: закладка бомбы, рейтинговый матчмейкинг с Elo, режим «Союзники» 2×2, лобби с друзьями. Играйте без скачивания." />
+    <meta name="keywords" content="браузерный шутер, онлайн шутер без скачивания, тактический шутер, воксельный шутер, 5 на 5, матчмейкинг, союзники 2 на 2, игра в браузере" />
+    <meta name="robots" content="index, follow" />
+    <meta name="theme-color" content="#1b1712" />
+    <link rel="canonical" href="https://voxeltactical.online/" />
+
+    <!-- превью ссылки в соцсетях и мессенджерах (ВКонтакте, Telegram, Discord) -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Voxel Tactical" />
+    <meta property="og:locale" content="ru_RU" />
+    <meta property="og:url" content="https://voxeltactical.online/" />
+    <meta property="og:title" content="Voxel Tactical — тактический шутер 5×5 прямо в браузере" />
+    <meta property="og:description" content="Бомба, рейтинг с Elo, Союзники 2×2 и лобби с друзьями. Бесплатно и без скачивания." />
+    <meta property="og:image" content="https://voxeltactical.online/og.jpg" />
+    <meta property="og:image:width" content="800" />
+    <meta property="og:image:height" content="420" />
+    <meta property="og:image:alt" content="Voxel Tactical — воксельный тактический шутер" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Voxel Tactical — тактический шутер 5×5 в браузере" />
+    <meta name="twitter:description" content="Бомба, рейтинг с Elo, Союзники 2×2 и лобби с друзьями. Бесплатно и без скачивания." />
+    <meta name="twitter:image" content="https://voxeltactical.online/og.jpg" />
+
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23d8b27a'/%3E%3Crect x='4' y='4' width='8' height='8' fill='%235a6332'/%3E%3C/svg%3E" />
+
+    <!-- разметка для поисковиков: это видеоигра (данные, не скрипт — политика безопасности их не блокирует) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "VideoGame",
+        "name": "Voxel Tactical",
+        "url": "https://voxeltactical.online/",
+        "image": "https://voxeltactical.online/og.jpg",
+        "description": "Бесплатный браузерный тактический шутер 5×5 в воксельном стиле: режим «Бомба», рейтинговый матчмейкинг с Elo, режим «Союзники» 2×2 и лобби с друзьями.",
+        "genre": ["Шутер", "Тактический шутер"],
+        "gamePlatform": "Веб-браузер",
+        "applicationCategory": "Game",
+        "operatingSystem": "Windows, macOS, Linux",
+        "inLanguage": "ru",
+        "playMode": ["MultiPlayer", "CoOp"],
+        "offers": { "@type": "Offer", "price": "0", "priceCurrency": "RUB" },
+        "author": { "@type": "Organization", "name": "FakeStudios", "sameAs": ["https://www.youtube.com/@FakeStudiosOfficialChannel", "https://discord.gg/gPt5NgA6rH"] }
+      }
+    </script>
   </head>
   <body>
-    <div id="app"></div>
-    <noscript>Для игры нужен JavaScript и WebGL2.</noscript>
+    <!-- Пока загружается игра (и для поисковиков) — описание; игра заменяет его меню при запуске. -->
+    <div id="app">
+      <main style="max-width: 760px; margin: 0 auto; padding: 40px 20px; font-family: system-ui, sans-serif; color: #e8e2d6; line-height: 1.55">
+        <h1 style="font-size: 28px; margin: 0 0 12px">Voxel Tactical — браузерный тактический шутер 5×5</h1>
+        <p>Командный шутер в воксельном стиле, в который можно играть прямо в браузере — без скачивания и установки. Нападение закладывает бомбу, защита её обезвреживает; каждое попадание оставляет след на воксельных телах и стенах.</p>
+        <h2 style="font-size: 20px; margin: 24px 0 8px">Режимы</h2>
+        <ul>
+          <li><b>Паблик 5×5</b> — свободный вход в любой момент, пустые места занимают боты, после матча — голосование за карту.</li>
+          <li><b>Матчмейкинг 5×5</b> — рейтинговые матчи до 13 побед, рейтинг Elo и уровни с 1 по 10.</li>
+          <li><b>Союзники 2×2</b> — короткие матчи вдвоём на компактных картах с одной точкой и 12 званиями.</li>
+        </ul>
+        <h2 style="font-size: 20px; margin: 24px 0 8px">Особенности</h2>
+        <ul>
+          <li>Лобби с друзьями: приглашение по нику, вместе в паблик или в рейтинговый поиск.</li>
+          <li>Более 20 видов оружия, гранаты, коктейль Молотова, нож, осмотр оружия.</li>
+          <li>Восемь карт, в том числе три карты для режима «Союзники».</li>
+          <li>Статистика игрока, таблица лидеров, свой прицел и аватарка.</li>
+        </ul>
+        <p>Проект студии FakeStudios: <a href="https://www.youtube.com/@FakeStudiosOfficialChannel" style="color: #f6c45c">YouTube</a> · <a href="https://discord.gg/gPt5NgA6rH" style="color: #f6c45c">Discord</a>.</p>
+        <p style="opacity: 0.7">Загрузка игры…</p>
+      </main>
+    </div>
+    <noscript>Для игры нужен браузер с включённым JavaScript и поддержкой WebGL2.</noscript>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

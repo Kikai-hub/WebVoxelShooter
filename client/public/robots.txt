@@ -1,0 +1,9 @@
+# Voxel Tactical — браузерный тактический шутер
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /ws
+Disallow: /anim.html
+Disallow: /weapons.html
+
+Sitemap: https://voxeltactical.online/sitemap.xml

@@ -23,17 +23,20 @@
     "test:lobby": "tsx tools/lobbye2e.ts",
     "test:assist": "tsx tools/assist.ts",
     "test:sides": "tsx tools/sides.ts",
-    "test:spray": "tsx tools/spray.ts"
+    "test:spray": "tsx tools/spray.ts",
+    "test:db": "tsx tools/db.ts"
   },
   "engines": {
     "node": ">=22"
   },
   "dependencies": {
+    "pg": "^8.23.1",
     "three": "^0.170.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",
+    "@types/pg": "^8.23.1",
     "@types/three": "^0.170.0",
     "@types/ws": "^8.5.13",
     "concurrently": "^9.1.0",

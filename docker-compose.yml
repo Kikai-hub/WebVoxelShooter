@@ -13,8 +13,13 @@ services:
       GAME_PORT: "8080"
       DATA_DIR: /app/data
       TRUST_PROXY: "1"
+      DATABASE_URL: postgres://vts:${POSTGRES_PASSWORD:-vts-internal}@db:5432/vts
     volumes:
+      # аватарки и (до переноса в базу) старый accounts.json
       - game_data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
     expose:
       - "8080"
     restart: unless-stopped
@@ -25,6 +30,24 @@ services:
       interval: 15s
       timeout: 3s
       retries: 3
+
+  # База аккаунтов. Порт наружу не открыт — доступна только игре во внутренней сети Docker.
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: vts
+      POSTGRES_DB: vts
+      # пароль задаётся только при первом создании базы; потом менять через ALTER USER
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vts-internal}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    restart: unless-stopped
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vts -d vts"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
 
   proxy:
     build:
@@ -47,5 +70,6 @@ services:
 
 volumes:
   game_data:
+  db_data:
   caddy_data:
   caddy_config:

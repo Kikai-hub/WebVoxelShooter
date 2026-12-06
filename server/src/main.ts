@@ -63,7 +63,13 @@ function adminSecretOk(given: unknown): boolean {
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 
-const accounts = new AccountStore(DATA_DIR);
+// аккаунты — в PostgreSQL (DATABASE_URL); в продакшене без базы не стартуем, чтобы не потерять данные
+const DATABASE_URL = process.env.DATABASE_URL || undefined;
+if (!DATABASE_URL && process.env.NODE_ENV === 'production') {
+  console.error('DATABASE_URL не задан: в продакшене аккаунты хранятся только в PostgreSQL');
+  process.exit(1);
+}
+const accounts = await AccountStore.open(DATA_DIR, DATABASE_URL);
 preloadMaps();
 // комнаты создаются по требованию: паблик — при входе первого игрока, рейтинговые — когда поиск собрал матч
 const rooms = new RoomManager(accounts, BOT_LEVEL, Math.max(0, Math.min(100, Number(process.env.MAX_SPECTATORS ?? 20))));
@@ -257,10 +263,7 @@ const server = createServer(async (req, res) => {
         // после конца текущего матча процесс завершится, Docker перезапустит контейнер
         rooms.draining = true;
         console.log('drain: сервер перезапустится, когда закончатся текущие матчи');
-        rooms.onDrained = () => {
-          accounts.flush();
-          process.exit(0);
-        };
+        rooms.onDrained = () => void shutdown();
       }
       return json(res, 200, { ok: true });
     }
@@ -513,9 +516,22 @@ server.listen(PORT, () => {
   console.log(`Voxel Tactical Shooter: сервер на порту ${PORT}, боты: ${BOT_LEVEL}, данные: ${DATA_DIR}`);
 });
 
-function shutdown() {
-  accounts.flush();
+let stopping = false;
+/** Записать несохранённое в базу и выйти (не дольше 10 с). */
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  const timer = setTimeout(() => {
+    console.error('Не успели сохранить данные за 10 с — выход');
+    process.exit(1);
+  }, 10000);
+  try {
+    await accounts.close();
+  } catch (e) {
+    console.error('Ошибка при сохранении перед выходом', e);
+  }
+  clearTimeout(timer);
   process.exit(0);
 }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT', () => void shutdown());
+process.on('SIGTERM', () => void shutdown());

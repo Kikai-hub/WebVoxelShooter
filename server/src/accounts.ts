@@ -1,9 +1,12 @@
-// Аккаунты: логин + пароль, без почты. Хранилище — JSON-файл в томе data/.
+// Аккаунты: логин + пароль, без почты. Хранилище — PostgreSQL (server/src/db.ts): аккаунты
+// держатся в памяти, изменения пачками пишутся в базу. Без DATABASE_URL (тесты, разработка без базы) —
+// только в памяти. Старый файл data/accounts.json при первом запуске с базой переносится в неё.
 // Пароли и коды восстановления — только хэши (scrypt из node:crypto),
 // токены сессий — хэш SHA-256. Баны по аккаунту и IP.
 
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { PgBackend, type AccountRow, type Changes, type InventoryItem, type Snapshot } from './db';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { DEFAULT_LOADOUT, type Loadout } from './room';
@@ -100,8 +103,14 @@ const COMMON_PASSWORDS = new Set(['12345678', '123456789', '1234567890', 'passwo
 
 export class AccountStore {
   private db: Db = { accounts: [], sessions: [], bannedIps: [] };
-  private file: string;
   private saveTimer: NodeJS.Timeout | null = null;
+  private pg: PgBackend | null = null;
+  /** что поменялось с прошлой записи в базу (id аккаунтов, хэши сессий, IP) */
+  private dirtyAcc = new Set<string>();
+  private dirtySes = new Set<string>();
+  private dirtyIps = new Set<string>();
+  /** текущая запись в базу (записи идут строго по очереди) */
+  private writing: Promise<void> = Promise.resolve();
   private byLogin = new Map<string, Account>();
   private byId = new Map<string, Account>();
   private sessions = new Map<string, Session>();
@@ -112,47 +121,106 @@ export class AccountStore {
 
   private avatarDir: string;
 
+  /** Хранилище в памяти, без базы (тесты). Для сервера — AccountStore.open(). */
   constructor(dir: string) {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     this.avatarDir = join(dir, 'avatars');
     if (!existsSync(this.avatarDir)) mkdirSync(this.avatarDir, { recursive: true });
-    this.file = join(dir, 'accounts.json');
-    if (existsSync(this.file)) {
-      try {
-        this.db = JSON.parse(readFileSync(this.file, 'utf8'));
-      } catch (e) {
-        console.error('Не удалось прочитать базу аккаунтов', e);
-      }
+  }
+
+  /**
+   * Открыть хранилище: подключиться к PostgreSQL, применить миграции, перенести старый
+   * data/accounts.json (если он остался от версии без базы) и загрузить аккаунты в память.
+   * Без databaseUrl — только память (данные не сохраняются между запусками).
+   */
+  static async open(dir: string, databaseUrl: string | undefined): Promise<AccountStore> {
+    const store = new AccountStore(dir);
+    if (!databaseUrl) {
+      console.warn('DATABASE_URL не задан — аккаунты только в памяти и пропадут при перезапуске');
+      return store;
     }
+    const pg = new PgBackend(databaseUrl);
+    await pg.init();
+    await importLegacyFile(pg, join(dir, 'accounts.json'));
+    store.pg = pg;
+    store.load(await pg.load());
+    console.log(`PostgreSQL: загружено аккаунтов ${store.db.accounts.length}, сессий ${store.sessions.size}`);
+    return store;
+  }
+
+  private load(snap: Snapshot) {
     const now = Date.now();
-    this.db.sessions = this.db.sessions.filter((s) => s.expires > now);
+    this.db = { accounts: snap.accounts as Account[], sessions: [], bannedIps: snap.bannedIps };
     for (const a of this.db.accounts) {
       a.loadout = sanitizeLoadout(a.loadout);
       a.settings = sanitizeSettings(a.settings);
       this.byLogin.set(a.loginLower, a);
       this.byId.set(a.id, a);
     }
-    for (const s of this.db.sessions) this.sessions.set(s.hash, s);
+    for (const s of snap.sessions) if (s.expires > now && this.byId.has(s.accountId)) this.sessions.set(s.hash, s);
+  }
+
+  /** Пометить аккаунт изменённым (или удалённым) — уйдёт в базу при следующей записи. */
+  private markAcc(acc: Account) {
+    this.dirtyAcc.add(acc.id);
+    this.save();
   }
 
   private save() {
-    if (this.saveTimer) return;
+    if (!this.pg || this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      this.db.sessions = [...this.sessions.values()];
-      const tmp = this.file + '.tmp';
-      writeFileSync(tmp, JSON.stringify(this.db));
-      renameSync(tmp, this.file);
+      void this.write();
     }, 200);
   }
 
-  flush() {
+  /** Собрать изменения и записать их в базу; при ошибке они вернутся в очередь и запишутся позже. */
+  private write(): Promise<void> {
+    this.writing = this.writing.then(async () => {
+      if (!this.pg || (!this.dirtyAcc.size && !this.dirtySes.size && !this.dirtyIps.size)) return;
+      const ch: Changes = { accounts: new Map(), sessions: new Map(), bannedIps: [...this.dirtyIps] };
+      for (const id of this.dirtyAcc) {
+        const a = this.byId.get(id);
+        ch.accounts.set(id, a ? (structuredClone(a) as AccountRow) : null);
+      }
+      for (const h of this.dirtySes) {
+        const s = this.sessions.get(h);
+        // сессия аккаунта, которого уже нет, удалится в базе каскадом
+        ch.sessions.set(h, s && this.byId.has(s.accountId) ? { ...s } : null);
+      }
+      this.dirtyAcc.clear();
+      this.dirtySes.clear();
+      this.dirtyIps.clear();
+      try {
+        await this.pg.apply(ch);
+      } catch (e) {
+        console.error('PostgreSQL: не удалось сохранить изменения, повтор через 5 с', (e as Error).message);
+        for (const id of ch.accounts.keys()) this.dirtyAcc.add(id);
+        for (const h of ch.sessions.keys()) this.dirtySes.add(h);
+        for (const ip of ch.bannedIps) this.dirtyIps.add(ip);
+        if (!this.saveTimer)
+          this.saveTimer = setTimeout(() => {
+            this.saveTimer = null;
+            void this.write();
+          }, 5000);
+      }
+    });
+    return this.writing;
+  }
+
+  /** Записать всё несохранённое (перед выходом). */
+  async flush() {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
-    this.db.sessions = [...this.sessions.values()];
-    writeFileSync(this.file, JSON.stringify(this.db));
+    await this.write();
+    if (this.dirtyAcc.size || this.dirtySes.size || this.dirtyIps.size) await this.write();
+  }
+
+  async close() {
+    await this.flush();
+    await this.pg?.close();
   }
 
   validateLogin(login: string): string | null {
@@ -209,7 +277,7 @@ export class AccountStore {
     this.byLogin.set(acc.loginLower, acc);
     this.byId.set(acc.id, acc);
     const token = this.newSession(acc);
-    this.save();
+    this.markAcc(acc);
     return { token, recovery, account: acc };
   }
 
@@ -239,7 +307,7 @@ export class AccountStore {
     this.attemptsAcc.delete(login.toLowerCase());
     acc.lastLogin = Date.now();
     const token = this.newSession(acc);
-    this.save();
+    this.markAcc(acc);
     return { token, account: acc };
   }
 
@@ -255,7 +323,7 @@ export class AccountStore {
     acc.recovery = await hashSecret(recovery);
     this.logoutAll(acc.id);
     const token = this.newSession(acc);
-    this.save();
+    this.markAcc(acc);
     return { token, recovery };
   }
 
@@ -264,7 +332,7 @@ export class AccountStore {
     const pe = this.validatePassword(newPw, acc.login);
     if (pe) return pe;
     acc.pass = await hashSecret(newPw);
-    this.save();
+    this.markAcc(acc);
     return null;
   }
 
@@ -274,8 +342,10 @@ export class AccountStore {
     this.db.accounts = this.db.accounts.filter((a) => a !== acc);
     this.byLogin.delete(acc.loginLower);
     this.byId.delete(acc.id);
+    this.memItems = this.memItems.filter((i) => i.accountId !== acc.id);
     this.removeAvatarFile(acc.avatar);
-    this.save();
+    this.topCache = { mm: null, wm: null };
+    this.markAcc(acc); // аккаунта больше нет в памяти — в базе удалится
     return null;
   }
 
@@ -288,14 +358,14 @@ export class AccountStore {
     this.removeAvatarFile(acc.avatar);
     acc.avatar = key;
     this.topCache = { mm: null, wm: null };
-    this.save();
+    this.markAcc(acc);
   }
 
   clearAvatar(acc: Account) {
     this.removeAvatarFile(acc.avatar);
     delete acc.avatar;
     this.topCache = { mm: null, wm: null };
-    this.save();
+    this.markAcc(acc);
   }
 
   /** Адрес аватарки для клиента или null. */
@@ -325,6 +395,7 @@ export class AccountStore {
     const token = randomBytes(32).toString('base64url');
     const s: Session = { hash: sha256(token), accountId: acc.id, expires: Date.now() + SESSION_DAYS * 864e5 };
     this.sessions.set(s.hash, s);
+    this.dirtySes.add(s.hash);
     return token;
   }
 
@@ -338,24 +409,30 @@ export class AccountStore {
     const ext = Date.now() + SESSION_DAYS * 864e5;
     if (ext - s.expires > 864e5) {
       s.expires = ext;
+      this.dirtySes.add(s.hash);
       this.save();
     }
     return acc;
   }
 
   logout(token: string) {
-    this.sessions.delete(sha256(token));
+    const h = sha256(token);
+    if (this.sessions.delete(h)) this.dirtySes.add(h);
     this.save();
   }
 
   logoutAll(accountId: string) {
-    for (const [h, s] of this.sessions) if (s.accountId === accountId) this.sessions.delete(h);
+    for (const [h, s] of this.sessions)
+      if (s.accountId === accountId) {
+        this.sessions.delete(h);
+        this.dirtySes.add(h);
+      }
     this.save();
   }
 
   setLoadout(acc: Account, l: unknown) {
     acc.loadout = sanitizeLoadout(l);
-    this.save();
+    this.markAcc(acc);
   }
 
   /** Добавить к статистике аккаунта. Время в игре идёт каждую секунду — его сохраняем вместе с остальным. */
@@ -368,6 +445,7 @@ export class AccountStore {
       (s as unknown as Record<string, number>)[k] = ((s as unknown as Record<string, number>)[k] ?? 0) + v;
     }
     if (d.weapon) s.weapons[d.weapon] = (s.weapons[d.weapon] ?? 0) + 1;
+    this.dirtyAcc.add(acc.id);
     if (Object.keys(d).some((k) => k !== 'playSeconds')) this.save();
   }
 
@@ -416,15 +494,37 @@ export class AccountStore {
     return { place, login: a.login, avatar: this.avatarUrl(a), elo: mode === 'mm' ? r.mm.elo : undefined, rank: mode === 'wm' ? r.wm.rank : undefined, matches: s.matches, wins: s.wins };
   }
 
-  /** Рейтинги изменились — сохранить. */
-  touch() {
+  /** Рейтинги аккаунтов изменились — сохранить (без списка — все, кто в памяти помечен). */
+  touch(accountIds?: Iterable<string>) {
     this.topCache = { mm: null, wm: null };
+    for (const id of accountIds ?? []) this.dirtyAcc.add(id);
     this.save();
   }
 
   setSettings(acc: Account, s: unknown) {
     acc.settings = sanitizeSettings(s);
-    this.save();
+    this.markAcc(acc);
+  }
+
+  // ---------- Инвентарь (скины оружия, стикеры, скины агентов) ----------
+  // У каждого игрока свои предметы. Выдача сразу записывается в базу (await) — выпавший предмет
+  // не теряется, даже если сервер упадёт сразу после. Без базы (тесты) — в памяти.
+
+  private memItems: InventoryItem[] = [];
+
+  /** Выдать игроку предмет: kind — вид ('weapon_skin', 'sticker', 'agent_skin'), defKey — какой именно. */
+  async grantItem(accountId: string, kind: string, defKey: string, attrs: Record<string, unknown> = {}): Promise<InventoryItem | null> {
+    if (!this.byId.has(accountId)) return null;
+    if (this.pg) return this.pg.addItem(accountId, kind, defKey, attrs);
+    const it: InventoryItem = { id: this.memItems.length + 1, accountId, kind, defKey, attrs, parentId: null, created: Date.now() };
+    this.memItems.push(it);
+    return it;
+  }
+
+  /** Все предметы игрока. */
+  async inventory(accountId: string): Promise<InventoryItem[]> {
+    if (this.pg) return this.pg.listItems(accountId);
+    return this.memItems.filter((i) => i.accountId === accountId);
   }
 
   ban(login: string, reason: string, ip?: string) {
@@ -432,14 +532,40 @@ export class AccountStore {
     if (acc) {
       acc.banned = reason || 'нарушение правил';
       this.logoutAll(acc.id);
+      this.markAcc(acc);
     }
-    if (ip && !this.db.bannedIps.includes(ip)) this.db.bannedIps.push(ip);
+    if (ip && !this.db.bannedIps.includes(ip)) {
+      this.db.bannedIps.push(ip);
+      this.dirtyIps.add(ip);
+    }
     this.save();
   }
 
   get count(): number {
     return this.db.accounts.length;
   }
+}
+
+/**
+ * Перенос data/accounts.json (хранилище до PostgreSQL) в базу: только добавление — аккаунты,
+ * которые уже есть в базе (по id или логину), не трогаются. После переноса файл переименовывается
+ * в accounts.json.migrated и остаётся резервной копией; повторно не читается.
+ */
+async function importLegacyFile(pg: PgBackend, file: string) {
+  if (!existsSync(file)) return;
+  let snap: Snapshot;
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    snap = { accounts: Array.isArray(raw.accounts) ? raw.accounts : [], sessions: Array.isArray(raw.sessions) ? raw.sessions : [], bannedIps: Array.isArray(raw.bannedIps) ? raw.bannedIps : [] };
+  } catch (e) {
+    // файл не трогаем: сервер не стартует, пока его не починят или не уберут — данные не теряются
+    throw new Error(`Не удалось прочитать ${file} для переноса в PostgreSQL: ${(e as Error).message}`);
+  }
+  const { added, skipped } = await pg.importSnapshot(snap);
+  let target = file + '.migrated';
+  if (existsSync(target)) target = file + '.migrated-' + Date.now();
+  renameSync(file, target);
+  console.log(`PostgreSQL: перенесено из accounts.json аккаунтов ${added}, пропущено (уже в базе) ${skipped}; файл сохранён как ${target}`);
 }
 
 /** Сервер проверяет, что выбранные предметы существуют; иначе — значения по умолчанию. */

@@ -363,7 +363,7 @@ export class RoomManager {
       const p = r.room.players.find((q) => !q.isBot && q.accountId === s.accountId);
       p?.conn?.sendJson(msg);
     }
-    this.accounts.touch();
+    this.accounts.touch(r.slots.map((s) => s.accountId).filter(Boolean));
   }
 
   // ---------- Тик ----------

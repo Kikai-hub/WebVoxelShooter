@@ -75,9 +75,10 @@ if [ ! -f .env ]; then
     site=":80"; origins="http://$ip"
   fi
   secret="$(openssl rand -hex 32)"
+  dbpass="$(openssl rand -hex 24)"
   sed -e "s|^DOMAIN=.*|DOMAIN=$site|" \
       -e "s|^ALLOWED_ORIGINS=.*|ALLOWED_ORIGINS=$origins|" \
-      -e "s|^ADMIN_SECRET=.*|ADMIN_SECRET=$secret|" \
+      -e "s|^ADMIN_SECRET=.*|ADMIN_SECRET=$secret|"       -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$dbpass|" \
       -e "s|^VTS_IMAGE=.*|VTS_IMAGE=voxel-tactical|" \
       .env.example > .env
   chmod 600 .env
